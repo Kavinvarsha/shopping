@@ -78,30 +78,57 @@ async function getDocumentByPath(path) { // "products/{id}"
   const d = await res.json();
   return { id: d.name.split("/").pop(), ...firestoreToObj(d.fields), __name: d.name, __updateTime: d.updateTime };
 }
-
-async function createDocWithId(collectionName, id, obj) {
-  const url = `${FIRESTORE_BASE}/${collectionName}/${id}`;
-  const body = { fields: toFirestoreFields(obj) };
-  const res = await fetch(url, {
+// ===== Firestore REST helpers =====
+async function patchDocByPath(path, data) {
+  const res = await fetch(`${FIRESTORE_BASE}/${path}?currentDocument.exists=true`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json", ...getAuthHeader() },
-    body: JSON.stringify(body)
+    body: JSON.stringify({ fields: toFirestoreFields(data) })
   });
-  if (!res.ok) throw new Error(`Create doc failed: ${res.status}`);
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`PATCH ${path} failed: ${res.status} - ${errText}`);
+  }
   return res.json();
 }
 
-async function patchDocByPath(path, obj) {
-  const url = `${FIRESTORE_BASE}/${path}`;
-  const body = { fields: toFirestoreFields(obj) };
-  const res = await fetch(url, {
-    method: "PATCH",
+async function createDocWithId(collection, id, data) {
+  const res = await fetch(`${FIRESTORE_BASE}/${collection}/${id}`, {
+    method: "PATCH", // PATCH creates doc if it doesn't exist
     headers: { "Content-Type": "application/json", ...getAuthHeader() },
-    body: JSON.stringify(body)
+    body: JSON.stringify({ fields: toFirestoreFields(data) })
   });
-  if (!res.ok) throw new Error(`Patch doc ${path} failed: ${res.status}`);
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`CREATE ${collection}/${id} failed: ${res.status} - ${errText}`);
+  }
   return res.json();
 }
+
+
+// async function createDocWithId(collectionName, id, obj) {
+//   const url = `${FIRESTORE_BASE}/${collectionName}/${id}`;
+//   const body = { fields: toFirestoreFields(obj) };
+//   const res = await fetch(url, {
+//     method: "PATCH",
+//     headers: { "Content-Type": "application/json", ...getAuthHeader() },
+//     body: JSON.stringify(body)
+//   });
+//   if (!res.ok) throw new Error(`Create doc failed: ${res.status}`);
+//   return res.json();
+// }
+
+// async function patchDocByPath(path, obj) {
+//   const url = `${FIRESTORE_BASE}/${path}`;
+//   const body = { fields: toFirestoreFields(obj) };
+//   const res = await fetch(url, {
+//     method: "PATCH",
+//     headers: { "Content-Type": "application/json", ...getAuthHeader() },
+//     body: JSON.stringify(body)
+//   });
+//   if (!res.ok) throw new Error(`Patch doc ${path} failed: ${res.status}`);
+//   return res.json();
+// }
 
 async function deleteDocByPath(path) {
   const url = `${FIRESTORE_BASE}/${path}`;
@@ -417,82 +444,74 @@ window.addToCartRest = async function(productId) {
     const qty = parseInt(qtyStr, 10);
     if (isNaN(qty) || qty <= 0) return alert("Invalid quantity");
 
-    // Read product doc and existing cart item
+    // 1️⃣ Fetch product doc
     const productDoc = await getDocumentByPath(`products/${productId}`);
     if (!productDoc) return alert("Product no longer exists");
+
     const currentStock = parseInt(productDoc.quantity || 0, 10);
     if (currentStock < qty) return alert(`Only ${currentStock} left in stock`);
 
-    const cartItemPath = `carts/${uid}/items/${productId}`;
-    const cartDoc = await getDocumentByPath(cartItemPath);
+    // 2️⃣ Fetch cart doc
+    const cartDoc = await getDocumentByPath(`carts/${uid}`);
+    let cartItems = cartDoc?.items || [];
 
-    // Build writes for commit:
-    // 1) update product quantity (precondition: product __updateTime unchanged)
-    // 2) set or update cart item
+    // Check if product already in cart
+    const existingIndex = cartItems.findIndex(i => i.productId === productId);
+    if (existingIndex >= 0) {
+      cartItems[existingIndex].quantity += qty;
+      cartItems[existingIndex].updatedAt = new Date().toISOString();
+    } else {
+      cartItems.push({
+        productId,
+        name: productDoc.name,
+        price: productDoc.price,
+        imageUrl: productDoc.image || "",
+        quantity: qty,
+        addedAt: new Date().toISOString()
+      });
+    }
+
+    // 3️⃣ Update product stock
     const newProductQty = currentStock - qty;
 
-    // product update write
-    const productFullName = docFullName(`products/${productId}`);
-    const productUpdate = {
+    const writes = [];
+
+    // Update product quantity
+    writes.push({
       update: {
-        name: productFullName,
-        fields: toFirestoreFields({ 
-          ...productDoc, // contains fields like name, price, brand but with JS types
-          quantity: newProductQty
-        })
+        name: productDoc.__name,
+        fields: toFirestoreFields({ ...productDoc, quantity: newProductQty })
       },
-      // precondition: only apply if document hasn't changed
-      updateMask: {}, // not strictly needed here
-      currentDocument: {}
-    };
-    // set precondition: updateTime must match
-    if (productDoc.__updateTime) {
-      productUpdate.currentDocument = { updateTime: productDoc.__updateTime };
-    } else {
-      productUpdate.currentDocument = { exists: true };
-    }
+      currentDocument: productDoc.__updateTime
+        ? { updateTime: productDoc.__updateTime }
+        : { exists: true }
+    });
 
-    // cart write (create or update)
-    const cartFullName = docFullName(`carts/${uid}/items/${productId}`);
-    let cartWrite;
+    // Update or create cart doc
     if (cartDoc) {
-      // update qty
-      const prevQty = parseInt(cartDoc.qty || 0, 10);
-      cartWrite = {
+      writes.push({
         update: {
-          name: cartFullName,
-          fields: toFirestoreFields({
-            productId,
-            qty: prevQty + qty,
-            updatedAt: new Date().toISOString()
-          })
+          name: cartDoc.__name,
+          fields: toFirestoreFields({ ...cartDoc, items: cartItems })
         },
-        currentDocument: {}
-      };
-      // require existing cart doc not changed:
-      if (cartDoc.__updateTime) cartWrite.currentDocument = { updateTime: cartDoc.__updateTime };
-      else cartWrite.currentDocument = { exists: true };
+        currentDocument: cartDoc.__updateTime
+          ? { updateTime: cartDoc.__updateTime }
+          : { exists: true }
+      });
     } else {
-      // create new cart item
-      cartWrite = {
+      writes.push({
         update: {
-          name: cartFullName,
-          fields: toFirestoreFields({
-            productId,
-            qty: qty,
-            addedAt: new Date().toISOString()
-          })
+          name: `${FIRESTORE_BASE}/carts/${uid}`,
+          fields: toFirestoreFields({ userId: uid, items: cartItems, createdAt: new Date().toISOString() })
         }
-        // no precondition required for new document
-      };
+      });
     }
 
-    const commitBody = { writes: [productUpdate, cartWrite] };
-
+    // 4️⃣ Commit writes
     const commitRes = await fetch(FIRESTORE_COMMIT, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...getAuthHeader() },
-      body: JSON.stringify(commitBody)
+      body: JSON.stringify({ writes })
     });
 
     if (!commitRes.ok) {
@@ -508,5 +527,8 @@ window.addToCartRest = async function(productId) {
   }
 };
 
+
+
 /* ===== init ===== */
 loadDashboard();
+dashboard_rest.js (module)
