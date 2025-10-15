@@ -1,3 +1,4 @@
+
 <!doctype html>
 <html>
 <head>
@@ -12,7 +13,14 @@
   <div style="margin-top:20px;">
     <button id="checkout-btn">Checkout</button>
   </div>
-
-  <script type="module" src="cart_rest.js"></script>
+ 
+    <script type="module">
+    import './cart_rest.js';
+    window.addEventListener('DOMContentLoaded', () => {
+      if (typeof loadcarts === 'function') loadcarts();
+    });
+  </script>
 </body>
 </html>
+ 
+ 

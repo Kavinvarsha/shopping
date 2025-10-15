@@ -106,29 +106,7 @@ async function createDocWithId(collection, id, data) {
 }
 
 
-// async function createDocWithId(collectionName, id, obj) {
-//   const url = `${FIRESTORE_BASE}/${collectionName}/${id}`;
-//   const body = { fields: toFirestoreFields(obj) };
-//   const res = await fetch(url, {
-//     method: "PATCH",
-//     headers: { "Content-Type": "application/json", ...getAuthHeader() },
-//     body: JSON.stringify(body)
-//   });
-//   if (!res.ok) throw new Error(`Create doc failed: ${res.status}`);
-//   return res.json();
-// }
 
-// async function patchDocByPath(path, obj) {
-//   const url = `${FIRESTORE_BASE}/${path}`;
-//   const body = { fields: toFirestoreFields(obj) };
-//   const res = await fetch(url, {
-//     method: "PATCH",
-//     headers: { "Content-Type": "application/json", ...getAuthHeader() },
-//     body: JSON.stringify(body)
-//   });
-//   if (!res.ok) throw new Error(`Patch doc ${path} failed: ${res.status}`);
-//   return res.json();
-// }
 
 async function deleteDocByPath(path) {
   const url = `${FIRESTORE_BASE}/${path}`;
@@ -137,75 +115,7 @@ async function deleteDocByPath(path) {
   return true;
 }
 
-/* ===== UI + load logic ===== */
-// async function loadCategories() {
-//   const container = document.getElementById("collections");
-//   // categories are loaded then shown as buttons in top of collections
-//   const cats = await listCollection("categories");
-//   // append category buttons to a small area above products (we'll add them to 'collections' but you'll replace)
-//   container.innerHTML = "";
-//   cats.forEach(cat => {
-//     const btn = document.createElement("button");
-//     btn.textContent = cat.name;
-//     btn.className = "category-btn";
-//     btn.addEventListener("click", () => loadProductsByCategory(cat.name));
-//     container.appendChild(btn);
-//   });
-//   // also load all products by default
-//   const products = await listCollection("products");
-//   displayProducts(products);
-// }
 
-// function displayProducts(products) {
-//   const container = document.getElementById("collections");
-//   // keep category buttons at top - rebuild below them
-//   // We'll re-create layout: first a categories bar, then a grid.
-//   // Simpler: create a grid under categories
-//   // Remove previous product-grid if exists
-//   let grid = document.getElementById("product-grid");
-//   if (grid) grid.remove();
-//   grid = document.createElement("div");
-//   grid.id = "product-grid";
-//   grid.style.display = "flex";
-//   grid.style.flexWrap = "wrap";
-//   grid.style.gap = "10px";
-//   products.forEach(p => {
-//     const div = document.createElement("div");
-//     div.className = "product-card";
-//     div.style.border = "1px solid #ccc";
-//     div.style.padding = "10px";
-//     div.style.borderRadius = "10px";
-//     div.style.width = "220px";
-//     div.style.textAlign = "center";
-//     div.style.margin = "10px";
-//     div.style.boxShadow = "0 2px 6px rgba(0,0,0,0.1)";
-
-//     let html = `
-//       <h4>${p.name}</h4>
-//       <p>Brand: ${p.brand || "-"}</p>
-//       <p>Colour: ${p.colour || "-"}</p>
-//       <p>Qty: ${p.quantity ?? "-"}</p>
-//       <p>Price: ₹${p.price ?? "-"}</p>
-//     `;
-//     if (p.image) {
-//       html = `<img src="${p.image}" style="width:100%; height:150px; object-fit:cover; border-radius:5px;">` + html;
-//     }
-
-//     const role = sessionStorage.getItem("user_role") || "user";
-//     if (role === "admin") {
-//       html += `<button onclick="editProductRest('${p.id}')">✏️ Edit</button>
-//                <button onclick="deleteProductRest('${p.id}')">🗑️ Delete</button>`;
-//     } else {
-//       html += `<button onclick="addToCartRest('${p.id}')">🛒 Add to Cart</button>`;
-//     }
-
-//     div.innerHTML = html;
-//     grid.appendChild(div);
-//   });
-
-//   document.getElementById("collections").appendChild(grid);
-// }
-/* ===== load categories & products mapping (fixed) ===== */
 
 async function loadCategories() {
   const container = document.getElementById("collections");
@@ -320,6 +230,7 @@ function displayProducts(products, categoryName = null) {
 }
 
 
+
 /* ===== load dashboard ===== */
 async function loadDashboard() {
   const userName = sessionStorage.getItem("user_name") || "User";
@@ -430,10 +341,10 @@ window.deleteProductRest = async function(productId) {
   loadDashboard();
 };
 
-/* ===== addToCart using commit + precondition on product document updateTime ===== */
-window.addToCartRest = async function(productId) {
+
+window.addToCartRest = async function (productId) {
   try {
-    const role = sessionStorage.getItem("user_role") || "user";
+    const role = (sessionStorage.getItem("user_role") || "user").toLowerCase();
     if (role === "admin") return alert("Admins cannot add to cart");
 
     const uid = sessionStorage.getItem("firebase_uid") || sessionStorage.getItem("user_email");
@@ -444,80 +355,68 @@ window.addToCartRest = async function(productId) {
     const qty = parseInt(qtyStr, 10);
     if (isNaN(qty) || qty <= 0) return alert("Invalid quantity");
 
-    // 1️⃣ Fetch product doc
+    // 1️⃣ Get product document
     const productDoc = await getDocumentByPath(`products/${productId}`);
     if (!productDoc) return alert("Product no longer exists");
 
-    const currentStock = parseInt(productDoc.quantity || 0, 10);
+    const currentStock = Number(productDoc.quantity || 0);
     if (currentStock < qty) return alert(`Only ${currentStock} left in stock`);
 
-    // 2️⃣ Fetch cart doc
-    const cartDoc = await getDocumentByPath(`carts/${uid}`);
-    let cartItems = cartDoc?.items || [];
-
-    // Check if product already in cart
-    const existingIndex = cartItems.findIndex(i => i.productId === productId);
-    if (existingIndex >= 0) {
-      cartItems[existingIndex].quantity += qty;
-      cartItems[existingIndex].updatedAt = new Date().toISOString();
-    } else {
-      cartItems.push({
-        productId,
-        name: productDoc.name,
-        price: productDoc.price,
-        imageUrl: productDoc.image || "",
-        quantity: qty,
-        addedAt: new Date().toISOString()
-      });
-    }
-
-    // 3️⃣ Update product stock
-    const newProductQty = currentStock - qty;
-
-    const writes = [];
-
-    // Update product quantity
-    writes.push({
+    // 2️⃣ Prepare product update
+    const newStock = currentStock - qty;
+    const productUpdate = {
       update: {
         name: productDoc.__name,
-        fields: toFirestoreFields({ ...productDoc, quantity: newProductQty })
+        fields: toFirestoreFields({ ...productDoc, quantity: newStock })
       },
-      currentDocument: productDoc.__updateTime
-        ? { updateTime: productDoc.__updateTime }
-        : { exists: true }
-    });
+      updateMask: { fieldPaths: ["name", "price", "quantity", "brand", "colour", "category", "image"] },
+      currentDocument: productDoc.__updateTime ? { updateTime: productDoc.__updateTime } : { exists: true }
+    };
 
-    // Update or create cart doc
+    // 3️⃣ Prepare cart item in subcollection
+    const cartItemPath = `carts/${uid}/items/${productId}`;
+    const cartFullName = `projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${cartItemPath}`;
+
+    const cartDoc = await getDocumentByPath(cartItemPath);
+    let cartWrite;
     if (cartDoc) {
-      writes.push({
+      const prevQty = parseInt(cartDoc.quantity || 0, 10);
+      cartWrite = {
         update: {
-          name: cartDoc.__name,
-          fields: toFirestoreFields({ ...cartDoc, items: cartItems })
+          name: cartFullName,
+          fields: toFirestoreFields({
+            productId,
+            quantity: prevQty + qty,
+            updatedAt: new Date().toISOString()
+          })
         },
-        currentDocument: cartDoc.__updateTime
-          ? { updateTime: cartDoc.__updateTime }
-          : { exists: true }
-      });
+        updateMask: { fieldPaths: ["productId", "quantity", "updatedAt"] },
+        currentDocument: { exists: true }
+      };
     } else {
-      writes.push({
+      cartWrite = {
         update: {
-          name: `${FIRESTORE_BASE}/carts/${uid}`,
-          fields: toFirestoreFields({ userId: uid, items: cartItems, createdAt: new Date().toISOString() })
+          name: cartFullName,
+          fields: toFirestoreFields({
+            productId,
+            quantity: qty,
+            addedAt: new Date().toISOString()
+          })
         }
-      });
+      };
     }
 
-    // 4️⃣ Commit writes
+    // 4️⃣ Commit both writes
     const commitRes = await fetch(FIRESTORE_COMMIT, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...getAuthHeader() },
-      body: JSON.stringify({ writes })
+      body: JSON.stringify({ writes: [productUpdate, cartWrite] })
     });
 
     if (!commitRes.ok) {
       const errText = await commitRes.text();
       console.error("Commit failed:", errText);
-      return alert("❌ Cannot add to cart — operation conflicted or failed. Try again.");
+      return alert("❌ Cannot add to cart — operation conflicted or failed.");
     }
 
     alert("✅ Added to cart!");
@@ -529,6 +428,10 @@ window.addToCartRest = async function(productId) {
 
 
 
+
+window.initDashboard = loadDashboard;
+
 /* ===== init ===== */
 loadDashboard();
-dashboard_rest.js (module)
+
+
