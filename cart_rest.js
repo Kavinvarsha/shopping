@@ -232,14 +232,13 @@ document.getElementById("checkout-btn").addEventListener("click", async () => {
   if (!uid) return alert("Sign in first");
   if (!confirm("Place order and clear cart?")) return;
 
-  const items = await listSubcollection(`carts/${uid}/items`);
-if (!items.length) { 
-  alert("Cart empty"); 
-  return; 
-}
+  const items = await listSubcollection(`carts/${uid}`, "items");
+  if (!items.length) { 
+    alert("Cart empty"); 
+    return; 
+  }
 
-
-  const writes = items.map(i => ({ delete: `${FIRESTORE_BASE}/carts/${uid}/items/${i.id}` }));
+  const writes = items.map(i => ({ delete: i.__name }));
 
   const resp = await fetch(FIRESTORE_COMMIT, {
     method: "POST",
@@ -247,8 +246,13 @@ if (!items.length) {
     body: JSON.stringify({ writes })
   });
 
-  if (!resp.ok) { alert("Checkout failed"); console.error(await resp.text()); }
-  else { alert("✅ Order placed! Cart cleared."); loadCart(); }
+  if (!resp.ok) { 
+    alert("Checkout failed"); 
+    console.error(await resp.text()); 
+  } else { 
+    alert("✅ Order placed! Cart cleared."); 
+    loadCart(); 
+  }
 });
 
 // Init
